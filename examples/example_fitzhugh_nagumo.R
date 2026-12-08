@@ -35,9 +35,6 @@ U <- sol[, -1] + noise
 tt <- matrix(sol[, 1], ncol = 1)
 
 res <- solveWendy(f, U, tt, method = "IRLS", control = list(estimate_IC = TRUE))
-# time_j <- system.time({ resj <- solveWendyGP(f, U, tt) })
-
-# cat("\nJoint GP Wall Time:", time_j[1], "seconds")
 
 # res <- solveWendy(f, U, tt, p0=p0, method = "OE")
 sol_hat <- deSolve::ode(u0, t_eval, modelODE, res$phat)

@@ -15,6 +15,7 @@ estimate_IC(
   J_u,
   J_uu,
   sigma,
+  em_hessians,
   param_cov = NULL,
   n_bl = NULL,
   r_bl = NULL,
@@ -50,6 +51,10 @@ evaluators built from the symbolic engine.}
 
 \item{sigma}{Noise standard deviation, scalar or length D. If invalid, the
 GLS path and noise-propagated covariance are unavailable.}
+
+\item{em_hessians}{List of callables for the state Hessians of f and its
+first three total time derivatives, in that order, each laid out like
+\code{J_uu}. Used for the Euler-Maclaurin curvature term of the bias.}
 
 \item{param_cov}{Optional J x J covariance of \code{p}, where J is the
 number of parameters. Adds \eqn{S_p \hat C S_p^T} to \code{cov_u0} when

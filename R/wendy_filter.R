@@ -188,8 +188,8 @@ build_ic_bl_system <- function(tt, r_bl, n_bl, orders = 0:4, include_interior = 
        support = which(colSums(abs(blocks[[1]]) + abs(blocks[[2]])) > 0))
 }
 
-# Linearize the trapezoidal weak residual at U. Columns of L are ordered by
-# time within each state component, restricted to the test-function support.
+# Linearize the trapezoidal weak residua
+# L(p) where L(p)L(p)^T = S(p), covariance of the weak residual.
 build_ic_noise_sensitivity <- function(bl_system, U, tt, p, J_u, noise_sd, dt) {
   D <- ncol(U)
   K <- bl_system$n_equations
@@ -218,8 +218,6 @@ build_ic_noise_sensitivity <- function(bl_system, U, tt, p, J_u, noise_sd, dt) {
   list(L = L, column_variance = column_variance, Phi = build_endpoint_matrix(bl_system$B, D))
 }
 
-# Covariance of the quadratic measurement-noise term for independent Gaussian
-# errors. The Hessians are evaluated at U; this is separate from quadrature error.
 build_ic_noise_quad <- function(bl_system, U, tt, p, J_uu, noise_sd, dt, hess_cache = NULL) {
   D <- ncol(U)
   K <- bl_system$n_equations
@@ -285,36 +283,28 @@ build_ic_hessian_cache <- function(U, tt, p, J_uu, D) {
   function(m) array(hessians[m, , , ], c(D, D, D))
 }
 
-# Curvature of the implicit endpoint correction: -P (D_u^2 EM : C_linear) / 2.
-# Contract through the eigendirections of the scaled endpoint covariance so
-# cross-component covariances are included without building a Hessian tensor.
-# The finite-difference step is independent of the noise scale. Only the linear
-# measurement-noise covariance belongs here, not Omega2 or parameter variance.
-build_ic_em_bias <- function(em_correction, u, P, cov_u_linear) {
-  u <- as.numeric(u)
-  scales <- pmax(1, abs(u))
-  covariance <- cov_u_linear / outer(scales, scales)
-  eig <- eigen((covariance + t(covariance)) / 2, symmetric = TRUE)
-  active <- which(eig$values > 0)
-  if (!length(active)) return(numeric(nrow(P)))
-
-  step <- .Machine$double.eps^(1 / 4)
-  center <- as.vector(em_correction(u))
-  contraction <- numeric(length(center))
-  for (i in active) {
-    direction <- step * scales * eig$vectors[, i]
-    second <- ((as.vector(em_correction(u + direction)) - center) +
-                 (as.vector(em_correction(u - direction)) - center)) / step^2
-    contraction <- contraction + eig$values[i] * second
-  }
-  as.numeric(-0.5 * P %*% contraction)
+# Leibniz coefficients of D_u^2 EM : C. em_hessians holds the state Hessians of
+# f and its first three time derivatives; the linear u term has no curvature.
+em_curvature_coeffs <- function(em_hessians, input, covariance, c2, c4) {
+  D <- nrow(covariance)
+  contracted <- lapply(em_hessians, function(hessian) {
+    as.vector(matrix(hessian(input), D, D * D) %*% as.vector(covariance))
+  })
+  A <- matrix(0, 5L, D)
+  A[1:3, ] <- c2 * g_coeffs(contracted, numeric(D), 1L)
+  if (c4 != 0) A <- A - c4 * g_coeffs(contracted, numeric(D), 3L)
+  A
 }
 
-# Approximate O(sigma^2) bias from vector-field curvature, data-dependent GLS
-# weights, and the implicit endpoint correction. This local calculation holds
-# p and noise_sd fixed and omits derivatives of the covariance ridge.
+# Curvature of the implicit endpoint correction: -P (D_u^2 EM : C_linear) / 2.
+# em_curvature(u, C) returns D_u^2 EM : C on the weak-form rows (K x D).
+build_ic_em_bias <- function(em_curvature, u, P, cov_u_linear) {
+  as.numeric(-0.5 * P %*% as.vector(em_curvature(u, cov_u_linear)))
+}
+
+# O(sigma^2) bias of the estimate
 build_ic_bias_o2 <- function(bl_system, sensitivity, gls, P, EM_jacobian, U, tt, p, J_uu, noise_sd, dt,
-                             hess_cache = NULL, em_correction = NULL, u_endpoint = NULL) {
+                             hess_cache = NULL, em_curvature = NULL, u_endpoint = NULL) {
   D <- length(noise_sd)
   K <- bl_system$n_equations
   support <- bl_system$support
@@ -342,7 +332,7 @@ build_ic_bias_o2 <- function(bl_system, sensitivity, gls, P, EM_jacobian, U, tt,
     }
   }
 
-  curvature      <- matrix(0, n_support, D)
+  curvature <- matrix(0, n_support, D)
   feedback_via_V <- matrix(0, D, n_support)
   feedback_via_L <- numeric(n_support * D)
   for (i in curved) {
@@ -376,21 +366,18 @@ build_ic_bias_o2 <- function(bl_system, sensitivity, gls, P, EM_jacobian, U, tt,
   nonlinearity_bias <- as.numeric(P %*% as.vector(V_support %*% curvature))
   feedback_bias <- -as.numeric(P %*% feedback)
   endpoint_bias <- numeric(D)
-  if (!is.null(em_correction)) {
-    if (is.null(u_endpoint)) stop("u_endpoint is required with em_correction", call. = FALSE)
+  if (!is.null(em_curvature)) {
+    if (is.null(u_endpoint)) stop("u_endpoint is required with em_curvature", call. = FALSE)
     cov_u_linear <- G %*% (column_variance * t(G))
-    endpoint_bias <- build_ic_em_bias(em_correction, u_endpoint, P, cov_u_linear)
+    endpoint_bias <- build_ic_em_bias(em_curvature, u_endpoint, P, cov_u_linear)
   }
   list(nonlinearity = nonlinearity_bias, feedback = feedback_bias,
        endpoint_curvature = endpoint_bias,
        total = nonlinearity_bias + feedback_bias + endpoint_bias)
 }
 
-# Score candidate radii before any endpoint solve, using U and its observed
-# endpoint. The MSE proxy is sum_d [Var_d + (delta_d + b_d)^2] / sigma_d^2,
-# where delta is the projected EM(2)-minus-EM(4) indicator and b is the
-# estimated statistical bias. Failed candidates receive nonfinite scores.
-select_ic_design <- function(U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, p, J_u, J_uu,
+# Pick radius via the MSE proxy is sum_d [Var_d + (delta_d + b_d)^2] / sigma_d^2,
+select_ic_design <- function(U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, p, J_u, J_uu, em_hessians,
                              noise_sd, param_cov, em_order,
                              r_bl_grid, r_bl_max, include_interior = TRUE,
                              hess_cache = NULL, quad_cov = TRUE, ridge,
@@ -424,6 +411,15 @@ select_ic_design <- function(U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, p, J_u, J_uu
     Delta4 <- matrix(0, bl_system$n_equations, D)
     Delta4[rows, ] <- phi %*% A4
     list(EM = EM, Delta4 = Delta4)
+  }
+
+  em_curvature_parts <- function(bl_system, u_endpoint, covariance) {
+    input <- matrix(c(p, u_endpoint, tt[endpoint_index]), ncol = 1L)
+    rows <- bl_system$boundary_rows
+    phi <- bl_system$boundary_sign * bl_system$phi_endpoint[rows, , drop = FALSE]
+    curvature <- matrix(0, bl_system$n_equations, D)
+    curvature[rows, ] <- phi %*% em_curvature_coeffs(em_hessians, input, covariance, c2, c4)
+    curvature
   }
 
   trapezoid_residual <- function(bl_system, params) {
@@ -490,13 +486,11 @@ select_ic_design <- function(U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, p, J_u, J_uu
         cov_u_endpoint <- cov_u_endpoint + covariance_param
       }
 
-      # Score the raw estimator; the later debiasing safeguard does not alter
-      # this bias penalty. include_bias_o2 is an internal score option.
       statistical_bias <- if (isTRUE(include_bias_o2)) {
         bias <- tryCatch(
           build_ic_bias_o2(bl_system, sensitivity, gls, P, EM_jacobian, U, tt, p, J_uu,
                            noise_sd, dt, hess_cache = hess_cache,
-                           em_correction = function(u) em_parts(bl_system, u)$EM,
+                           em_curvature = function(u, covariance) em_curvature_parts(bl_system, u, covariance),
                            u_endpoint = u_endpoint_observed)$total,
           error = function(err) NULL)
         if (is.null(bias) || !all(is.finite(bias))) rep(0, D) else bias
@@ -504,8 +498,6 @@ select_ic_design <- function(U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, p, J_u, J_uu
         rep(0, D)
       }
 
-      # The projected fourth-order term is an error indicator, not the
-      # remaining quadrature error after applying the EM(4) correction.
       truncation_bias <- if (c4 != 0) {
         as.numeric(P %*% as.vector(em_parts(bl_system, u_endpoint_observed)$Delta4))
       } else {
@@ -658,6 +650,9 @@ select_ic_design <- function(U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, p, J_u, J_uu
 #'   \partial u_b \partial u_c}.
 #' @param sigma Noise standard deviation, scalar or length D. If invalid, the
 #'   GLS path and noise-propagated covariance are unavailable.
+#' @param em_hessians List of callables for the state Hessians of f and its
+#'   first three total time derivatives, in that order, each laid out like
+#'   \code{J_uu}. Used for the Euler-Maclaurin curvature term of the bias.
 #' @param param_cov Optional J x J covariance of \code{p}, where J is the
 #'   number of parameters. Adds \eqn{S_p \hat C S_p^T} to \code{cov_u} when
 #'   the parameter sensitivity can be computed.
@@ -742,6 +737,7 @@ select_ic_design <- function(U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, p, J_u, J_uu
 #' @seealso \code{\link{estimate_IC}} for the initial-condition interface.
 #' @export
 estimate_endpoint <- function(U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, p, J_u, J_uu, sigma,
+                              em_hessians,
                               param_cov        = NULL,
                               n_bl             = NULL,
                               r_bl             = NULL,
@@ -760,6 +756,9 @@ estimate_endpoint <- function(U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, p, J_u, J_u
                               interior_rows    = NULL) {
 
   endpoint <- match.arg(endpoint)
+  # Evaluate now: a missing em_hessians would otherwise be swallowed by the
+  # tryCatch around the bias calculation.
+  force(em_hessians)
 
   em_order <- as.integer(em_order[1])
   if (!em_order %in% c(2L, 4L)) {
@@ -800,7 +799,7 @@ estimate_endpoint <- function(U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, p, J_u, J_u
       r_bl_grid <- c(4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 50, 80, 100)
     }
     selection <- tryCatch(
-      select_ic_design(U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, p, J_u, J_uu,
+      select_ic_design(U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, p, J_u, J_uu, em_hessians,
                        noise_sd, param_cov, em_order, r_bl_grid, r_bl_max,
                        include_interior = include_interior,
                        hess_cache = hess_cache, quad_cov = quad_cov, ridge = ridge,
@@ -906,6 +905,14 @@ estimate_endpoint <- function(U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, p, J_u, J_u
     EM <- matrix(0, nrow = K_bl, ncol = D)
     EM[boundary_rows, ] <- phi_endpoint[boundary_rows, , drop = FALSE] %*% A
     EM
+  }
+
+  em_curvature <- function(u, covariance) {
+    input <- matrix(c(p, u, tt[endpoint_index]), ncol = 1L)
+    curvature <- matrix(0, nrow = K_bl, ncol = D)
+    curvature[boundary_rows, ] <- phi_endpoint[boundary_rows, , drop = FALSE] %*%
+      em_curvature_coeffs(em_hessians, input, covariance, c2, c4)
+    curvature
   }
 
   project <- if (!is.null(gls)) {
@@ -1049,7 +1056,7 @@ estimate_endpoint <- function(U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, p, J_u, J_u
     bias_o2 <- tryCatch(
       build_ic_bias_o2(bl_system, sensitivity, gls, P, EM_jacobian, U, tt, p, J_uu,
                        noise_sd, dt, hess_cache = hess_cache,
-                       em_correction = em_correction, u_endpoint = u)$total,
+                       em_curvature = em_curvature, u_endpoint = u)$total,
       error = function(err) NULL)
     if (!is.null(bias_o2) && all(is.finite(bias_o2))) {
       # Apply the whole correction only if every component is within two
@@ -1125,6 +1132,7 @@ estimate_endpoint <- function(U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, p, J_u, J_u
 #'   estimating the final observed state.
 #' @export
 estimate_IC <- function(U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, p, J_u, J_uu, sigma,
+                        em_hessians,
                         param_cov        = NULL,
                         n_bl             = NULL,
                         r_bl             = NULL,
@@ -1142,7 +1150,7 @@ estimate_IC <- function(U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, p, J_u, J_uu, sig
                         interior_rows    = NULL) {
   fit <- estimate_endpoint(
     U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, p, J_u, J_uu, sigma,
-    param_cov = param_cov, n_bl = n_bl, r_bl = r_bl,
+    em_hessians = em_hessians, param_cov = param_cov, n_bl = n_bl, r_bl = r_bl,
     max_iter = max_iter, tol = tol, em_order = em_order, inverse = inverse,
     include_interior = include_interior, interior_stride = interior_stride,
     quad_cov = quad_cov, ridge = ridge, r_bl_grid = r_bl_grid,

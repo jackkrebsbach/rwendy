@@ -173,6 +173,15 @@ solveWendy <- function(f = NULL, U, tt, p0 = NULL, noise_dist = c("addgaussian",
     d2F_dt2_ <- build_fn(d2F_sym, vars)  # d²f/dt²  (total)
     d3F_dt3_ <- build_fn(d3F_sym, vars)  # d³f/dt³  (total)
 
+    # ∇ᵤ∇ᵤ of f and its time derivatives, for the EM curvature term of the IC bias.
+    em_hessians <- NULL
+    if (isTRUE(control$estimate_IC)) {
+      state_hessian <- function(F_sym) {
+        build_fn(compute_symbolic_jacobian(compute_symbolic_jacobian(F_sym, u_expr), u_expr), vars)
+      }
+      em_hessians <- list(J_uu, state_hessian(dF_sym), state_hessian(d2F_sym), state_hessian(d3F_sym))
+    }
+
     # ∇ₚ of the total time derivatives, for the ANALYTIC Jacobian of the
     # boundary-layer Euler-Maclaurin correction (same (d,j) d-fast layout as J_p).
     # Only needed for the SSL boundary-layer augmentation, and differentiating the
@@ -376,7 +385,8 @@ solveWendy <- function(f = NULL, U, tt, p0 = NULL, noise_dist = c("addgaussian",
 
   boundary_state <- if (control$estimate_IC && method != "OE") {
     ic <- estimate_IC(U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, res$phat,
-                J_u = J_u, J_uu = J_uu, sigma = estimated_sd_uq, param_cov = C_hat,
+                J_u = J_u, J_uu = J_uu, sigma = estimated_sd_uq, em_hessians = em_hessians,
+                param_cov = C_hat,
                 debias = TRUE, quad_cov = TRUE, include_interior = TRUE, inverse = "gls")
 
     # Use the first observation when the weak IC iteration fails to converge.
