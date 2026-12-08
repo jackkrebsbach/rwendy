@@ -109,4 +109,5 @@ cat(sprintf("p_hat WENDy: %s\n", paste(sprintf("%.4f", res$phat), collapse = "  
 cat(sprintf("u0 true          : %.4f\n", u0))
 cat(sprintf("u0hat estimate_IC: %.4f (SE %.4f)\n", u0hat, u0_se[2]))
 cat(sprintf("u0hat ERTS       : %.4f (SE %.4f)\n", u0_smooth, u0_se[1]))
+cat(sprintf("Noisy u0         : %.4f ", U[1,]))
 cat("\nIRLS Wall Time:", time[["elapsed"]],"seconds")
