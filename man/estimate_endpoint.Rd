@@ -16,6 +16,7 @@ estimate_endpoint(
   J_uu,
   sigma,
   em_hessians,
+  em_jacobians,
   param_cov = NULL,
   n_bl = NULL,
   r_bl = NULL,
@@ -57,17 +58,21 @@ GLS path and noise-propagated covariance are unavailable.}
 first three total time derivatives, in that order, each laid out like
 \code{J_uu}. Used for the Euler-Maclaurin curvature term of the bias.}
 
+\item{em_jacobians}{List of callables for the state Jacobians of f and its
+first three total time derivatives, in that order, each laid out like
+\code{J_u}. Used for \eqn{Y = \nabla_v E_q}.}
+
 \item{param_cov}{Optional J x J covariance of \code{p}, where J is the
-number of parameters. Adds \eqn{S_p \hat C S_p^T} to \code{cov_u} when
-the parameter sensitivity can be computed.}
+number of parameters. Adds \eqn{(\partial\hat u/\partial p)\,\hat C\,
+(\partial\hat u/\partial p)^T} to \code{cov_u}.}
 
 \item{n_bl}{Number of BL test functions. If \code{NULL}, the GLS path
 selects the radius from \code{r_bl_grid} with \code{n_bl = r_bl}, and the
 OLS path uses \code{max(3, ceiling(r_bl / 8))}.}
 
-\item{r_bl}{BL radius in grid intervals, used when automatic selection
-does not supply a design. Defaults to \code{min(16, floor((M - 1) / 2))}.
-Supply \code{n_bl} as well to fix the design on the GLS path.}
+\item{r_bl}{BL radius in grid intervals, used when the radius is not
+selected. Defaults to \code{min(16, floor((M - 1) / 2))}. Supply
+\code{n_bl} as well to fix the design on the GLS path.}
 
 \item{max_iter, tol}{Fixed-point iteration limit and relative step
 tolerance; converged when the step is below
@@ -76,7 +81,7 @@ tolerance; converged when the step is below
 \item{em_order}{Euler-Maclaurin correction order, 2 or 4 (default).}
 
 \item{inverse}{\code{"gls"} (default) or \code{"ols"} combination of the BL
-equations. GLS falls back to OLS when its weights cannot be built.}
+equations. GLS needs a valid \code{sigma}; without one OLS is used.}
 
 \item{include_interior}{Add interior weak equations to the GLS system.
 Their endpoint values are zero, but their noise correlations with the
@@ -85,23 +90,24 @@ boundary equations can affect the estimate. Ignored for OLS.}
 \item{interior_stride}{Keep every s-th automatically generated interior
 test function.}
 
-\item{quad_cov}{Include the quadratic-noise term \eqn{\Omega_2} in the
+\item{quad_cov}{Include the quadratic-noise term \eqn{S_2} in the
 weights and \code{cov_u}. This is measurement-noise variance, not
 numerical-quadrature error. GLS only.}
 
 \item{ridge}{Relative diagonal regularization for the GLS weights. Adds
-\code{ridge * mean(diag(Omega))} to each diagonal entry before
+\code{ridge * mean(diag(S))} to each diagonal entry before
 factorization. GLS only.}
 
 \item{r_bl_grid}{Candidate radii for the selection. Defaults to
 \code{c(4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 50, 80, 100)}, capped at
 \code{floor((M - 1) / 2)}.}
 
-\item{debias}{Apply the estimated \eqn{O(\sigma^2)} statistical bias
-correction when its safeguard passes (see Details). GLS only.}
+\item{debias}{Apply the estimated \eqn{O(\sigma^2)} bias correction when
+its safeguard passes (see Details). GLS only.}
 
-\item{hess_cache}{Optional state-Hessian cache from
-\code{build_ic_hessian_cache}; built internally if \code{NULL}.}
+\item{hess_cache}{Optional function of the sample index returning
+\eqn{\nabla^2_u f}, from \code{build_f_hessians}; built internally if
+\code{NULL}.}
 
 \item{endpoint}{\code{"final"} (default) for \code{U[M, ]}, or
 \code{"initial"} for \code{U[1, ]}.}
@@ -119,22 +125,22 @@ A list with:
     the selected endpoint row replaced by it.}
   \item{endpoint, endpoint_index, endpoint_time}{The selected endpoint,
     its row index in \code{U}, and its time in \code{tt}.}
-  \item{cov_u}{Approximate covariance before the statistical bias correction:
-    noise propagation, with an LS residual estimate as a fallback when
-    propagation is unavailable, plus the parameter contribution when
-    available. \code{NULL} if the iteration diverged. See Details for the
-    uncertainty sources included.}
+  \item{cov_u}{Approximate covariance before the bias correction: noise
+    propagation, or the LS residual estimate when \code{sigma} is invalid,
+    plus the parameter contribution when \code{param_cov} is supplied.
+    \code{NULL} if the iteration diverged. See Details for the uncertainty
+    sources included.}
   \item{cov_u_resid, cov_u_param}{The LS residual covariance and the
     parameter-channel covariance on their own.}
   \item{cov_method}{\code{"noise_propagation"} or \code{"ls_residual"},
     with \code{"+param"} when the parameter channel is included, or
     \code{"diverged"}.}
-  \item{inverse}{The combination actually used; \code{"gls"} falls back to
-    \code{"ols"} when the weights cannot be built.}
+  \item{inverse}{The combination actually used; \code{"gls"} becomes
+    \code{"ols"} when \code{sigma} is invalid.}
   \item{design}{The radius-selection table (\code{r_bl}, \code{n_bl},
     \code{obj}, \code{var_obj}, \code{quad_obj}, \code{stat_bias_obj},
-    and \code{bias_cross_obj}), or \code{NULL} if selection was unavailable
-    or skipped. The four objective terms sum to \code{obj}; component
+    and \code{bias_cross_obj}), or \code{NULL} if selection was skipped.
+    The four objective terms sum to \code{obj}; component
     diagnostics \code{quad_bias_d}, \code{stat_bias_d}, and \code{variance_d}
     are in physical units (squared units for variance).
     \code{var_linear_obj}, \code{var_quadratic_obj}, and \code{var_param_obj}
@@ -145,12 +151,13 @@ A list with:
     equal the first-order covariance at the true trajectory.}
   \item{bias_o2, debias_applied}{The estimated \eqn{O(\sigma^2)} bias and
     whether it was subtracted from \code{u_hat}. \code{bias_o2} is
-    \code{NULL} when the correction was disabled or could not be computed.}
-  \item{fallback}{\code{TRUE} when the design was degenerate and
+    \code{NULL} unless \code{debias = TRUE} on the GLS path and the
+    iteration did not diverge.}
+  \item{fallback}{\code{TRUE} when \eqn{\varphi(t_e) = 0} and
     \code{u_hat} is the observed endpoint.}
   \item{iters, converged, diverged, u_history}{Iteration count, relative-step
     convergence flag, nonfinite-update flag, and the iterates before any
-    statistical bias correction.}
+    bias correction.}
   \item{r_bl, n_bl, K_bl, K_int, em_order}{The design used: BL radius, BL
     test-function count, total and interior equation counts, and EM order.}
 }
@@ -162,77 +169,58 @@ test functions, respectively. The observed trajectory in the trapezoidal
 sum stays fixed throughout the iteration.
 }
 \details{
-For the final endpoint \eqn{t_m}, choose test functions whose values and
-derivatives vanish at the initial endpoint. With
-\eqn{g_k = \phi_k f + \phi_k' u}, integration by parts gives
-\eqn{\int g_k\,dt = \phi_k(t_m) u_m}. Euler-Maclaurin then gives the
-fixed-point equations
-\deqn{\phi_k(t_m) u_m^{(n+1)} = T[g_k(U)] -
-  \frac{\Delta t^2}{12} g_k'(t_m; u_m^{(n)}) +
-  \frac{\Delta t^4}{720} g_k'''(t_m; u_m^{(n)}),}
-where \eqn{T} is the composite trapezoidal sum and the fourth-order term
-is omitted for \code{em_order = 2}. The initial-endpoint formula uses
-\eqn{-T[g_k(U)]} with the same correction evaluated at the initial time.
+Let \eqn{\varphi_k} be test functions that vanish, with their derivatives,
+at the opposite end of the time domain, and let
+\eqn{g_k = \varphi_k f + \dot\varphi_k u}. Integration by parts gives
+\eqn{\Phi_0 u_e = -\int g\,dt}, with
+\eqn{\Phi_0 = I_D \otimes s\,\varphi(t_e)}, where \eqn{s = 1} at the initial
+endpoint and \eqn{s = -1} at the final one. The trapezoidal sum \eqn{G(z)}
+approximates the integral with error \eqn{E_q(u_e)}, the Euler-Maclaurin
+terms in \eqn{\Delta t^2 g'(t_e)} and, for \code{em_order = 4},
+\eqn{\Delta t^4 g'''(t_e)}. The estimate is the fixed point of
+\deqn{\mathcal{T}(v) = -\Phi_0^+ (G(z) - E_q(v)), \quad
+  \Phi_0^+ = (\Phi_0^T W \Phi_0)^{-1} \Phi_0^T W,}
+with \eqn{W = S^{-1}} for \code{inverse = "gls"} and \eqn{W = I} for
+\code{"ols"}. The weak-residual covariance is approximated by
+\eqn{S = L \Sigma L^T + S_2}, where \eqn{L = \nabla_z G} is evaluated at the
+data, \eqn{\Sigma} is the diagonal measurement-noise covariance, and the
+optional \eqn{O(\sigma^4)} term \eqn{S_2} accounts for quadratic measurement
+noise under the Gaussian assumption.
 
-Internally both endpoints use \eqn{r_{trap} = -T[g(U)]} and the signed
-design \eqn{\Phi_e = I_D \otimes (s_e \phi(t_e))}, with \eqn{s_e = 1}
-initially and \eqn{s_e = -1} finally. The signed correction is
-\eqn{\Delta_e = s_e (\Delta t^2 g'(t_e)/12 - \Delta t^4 g'''(t_e)/720)}.
-Thus \eqn{\Phi_e u_e^{(n+1)} = \mathrm{vec}(r_{trap} - \Delta_e(u_e^{(n)}))}.
-
-The equations share noisy samples. Their covariance is approximated by
-\eqn{\Omega = L \Sigma L^T + \Omega_2}, where \eqn{L} is the weak-residual
-Jacobian evaluated at \code{U}. Measurement errors are assumed independent
-across times and state components, so \eqn{\Sigma} is diagonal, with the
-squared component noise scales repeated over time. The optional
-\eqn{O(\sigma^4)} term \eqn{\Omega_2} accounts for quadratic measurement
-noise under the Gaussian assumption. With \code{inverse = "gls"}, the
-equations are combined by generalized least squares (GLS),
-\deqn{u_e = (\Phi_e^T \Omega^{-1} \Phi_e)^{-1} \Phi_e^T \Omega^{-1} \mathrm{vec}(r),}
-and with \code{inverse = "ols"} by unweighted least squares.
-
-The reported covariance holds the selected design and GLS weights fixed
-and linearizes the fixed-point equation at the returned iterate, including
-the endpoint derivative \eqn{J_{EM} = \partial\,\mathrm{vec}(\Delta_e)/\partial u_e}.
-With \eqn{W = \Omega^{-1}} (or \eqn{W = I} for OLS), the response map is
-\eqn{P = [\Phi_e^T W (\Phi_e + J_{EM})]^{-1}\Phi_e^T W}, giving the
-noise contribution \eqn{P\Omega P^T}. The GLS weights use the stated ridge.
-Parameter uncertainty, when supplied, is added through a separate
-sensitivity term; its cross-covariance with measurement noise is omitted.
-The covariance does not propagate uncertainty in the noise estimate,
-radius selection, or the statistical bias correction.
+The reported covariance linearizes the fixed-point equation at the returned
+iterate, holding the design and weights fixed. With \eqn{Y = \nabla_v E_q}
+and \eqn{P = (\Phi_0^T W (\Phi_0 - Y))^{-1} \Phi_0^T W}, the noise
+contribution is \eqn{P L \Sigma L^T P^T + P S_2 P^T}. Parameter uncertainty,
+when supplied, adds \eqn{(\partial\hat u/\partial p)\,\hat C\,
+(\partial\hat u/\partial p)^T}; its cross-covariance with the measurement
+noise is omitted. The covariance does not propagate uncertainty in the noise
+estimate, the radius selection, or the bias correction.
 
 When \code{n_bl} is \code{NULL} on the GLS path, the BL radius is chosen
-from \code{r_bl_grid} before any endpoint solve, by minimizing the MSE proxy
-\deqn{\sum_d \left(\mathrm{Var}_d + (\delta_d + b_d)^2\right) / \sigma_d^2,}
-where \eqn{\delta} is the projected EM(2)-minus-EM(4) quadrature indicator
-and \eqn{b} estimates the \eqn{O(\sigma^2)} statistical bias. The indicator
-is zero for \code{em_order = 2}; for order 4, it measures the change in
-correction, not the remaining quadrature error. All terms use the observed
-trajectory and endpoint. This score targets the raw estimate and includes
-the statistical bias penalty regardless of \code{debias}.
+from \code{r_bl_grid} before any endpoint solve, by minimizing
+\deqn{\sum_d \left(\mathrm{Var}_d + (\delta_d + b_d)^2\right) / \sigma_d^2}
+at the observed trajectory and endpoint. Here \eqn{\delta = P\,\mathrm{vec}(E_2 - E_4)}
+is the change from the \eqn{\Delta t^4} term of \eqn{E_q} (zero for
+\code{em_order = 2}), which measures the correction rather than the remaining
+quadrature error, and \eqn{b} is the \eqn{O(\sigma^2)} bias below. The score
+includes \eqn{b} regardless of \code{debias}.
 
-With \code{debias = TRUE}, the GLS bias estimate includes vector-field
-curvature, feedback from data-dependent weights, and curvature of the
-implicit endpoint correction. The endpoint term is
-\eqn{-P (D_u^2 \Delta_e : C_{lin})/2}, with
-\eqn{C_{lin} = P L \Sigma L^T P^T}; the colon contracts both state indices.
-It uses finite differences of the signed endpoint correction and excludes
-quadratic-noise and parameter covariance. This term is also included in
-the radius-selection bias score, with either setting of \code{quad_cov}.
-The total bias is subtracted only
-when the iteration has not diverged, the required covariance calculations
-are available, and every component has magnitude at most twice its
-measurement-noise standard error. This safeguard applies to the whole
-correction vector and uses the noise contribution to covariance, excluding
-parameter uncertainty. It does not estimate the correction's uncertainty.
+With \code{debias = TRUE}, the GLS estimate is corrected by the
+\eqn{O(\sigma^2)} bias
+\deqn{b = -\tfrac12 P (\nabla_z L : \Sigma) + P (\nabla_z S : S^{-1} R L \Sigma)
+  + \tfrac12 P (\nabla_v Y : P L \Sigma L^T P^T), \quad R = I - (\Phi_0 - Y) P,}
+from the curvature of the vector field, the data-dependent weights, and the
+curvature of \eqn{E_q}. The colon contracts the data indices. The whole
+vector is subtracted only when the iteration has not diverged and every
+component has magnitude at most twice its measurement-noise standard error.
 
-The returned iterate minimizes the norm of the projected weak residual
-among the finite iterates visited, before any bias correction. Convergence
-is determined by the relative step tolerance. Direct calls return these
-diagnostics even when the iteration limit is reached. For initial-condition
-estimation through \code{\link{solveWendy}}, a nonconverged or diverged weak
-estimate is replaced by the first observation before any optional hybrid fit.
+The returned iterate minimizes \eqn{\|\Phi_0^T W r_q(v)\|},
+\eqn{r_q(v) = G - E_q(v) + \Phi_0 v}, among the finite iterates visited,
+before any bias correction. Convergence is determined by the relative step
+tolerance. Direct calls return these diagnostics even when the iteration
+limit is reached. For initial-condition estimation through
+\code{\link{solveWendy}}, a nonconverged or diverged weak estimate is
+replaced by the first observation before any optional hybrid fit.
 }
 \seealso{
 \code{\link{estimate_IC}} for the initial-condition interface.

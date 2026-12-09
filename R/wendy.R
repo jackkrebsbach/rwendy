@@ -173,13 +173,15 @@ solveWendy <- function(f = NULL, U, tt, p0 = NULL, noise_dist = c("addgaussian",
     d2F_dt2_ <- build_fn(d2F_sym, vars)  # d²f/dt²  (total)
     d3F_dt3_ <- build_fn(d3F_sym, vars)  # d³f/dt³  (total)
 
-    # ∇ᵤ∇ᵤ of f and its time derivatives, for the EM curvature term of the IC bias.
+    # ∇ᵤ and ∇ᵤ∇ᵤ of f and its time derivatives, for Y = ∇ᵥE_q and the EM curvature term of the IC bias.
+    em_jacobians <- NULL
     em_hessians <- NULL
     if (isTRUE(control$estimate_IC)) {
-      state_hessian <- function(F_sym) {
-        build_fn(compute_symbolic_jacobian(compute_symbolic_jacobian(F_sym, u_expr), u_expr), vars)
-      }
-      em_hessians <- list(J_uu, state_hessian(dF_sym), state_hessian(d2F_sym), state_hessian(d3F_sym))
+      jacobian_syms <- lapply(list(dF_sym, d2F_sym, d3F_sym), compute_symbolic_jacobian, u_expr)
+      em_jacobians <- c(list(J_u), lapply(jacobian_syms, build_fn, vars))
+      em_hessians <- c(list(J_uu), lapply(jacobian_syms, function(jacobian_sym) {
+        build_fn(compute_symbolic_jacobian(jacobian_sym, u_expr), vars)
+      }))
     }
 
     # ∇ₚ of the total time derivatives, for the ANALYTIC Jacobian of the
@@ -385,7 +387,8 @@ solveWendy <- function(f = NULL, U, tt, p0 = NULL, noise_dist = c("addgaussian",
 
   boundary_state <- if (control$estimate_IC && method != "OE") {
     ic <- estimate_IC(U, f_, dF_dt_, d2F_dt2_, d3F_dt3_, tt, res$phat,
-                J_u = J_u, J_uu = J_uu, sigma = estimated_sd_uq, em_hessians = em_hessians,
+                J_u = J_u, J_uu = J_uu, sigma = estimated_sd_uq,
+                em_hessians = em_hessians, em_jacobians = em_jacobians,
                 param_cov = C_hat,
                 debias = TRUE, quad_cov = TRUE, include_interior = TRUE, inverse = "gls")
 

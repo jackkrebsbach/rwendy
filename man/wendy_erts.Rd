@@ -42,8 +42,7 @@ from U via \code{estimate_std}.}
 \code{u0_init} is supplied, defaults to \code{sigma^2 I_D}. When neither is
 supplied the prior is \emph{diffuse} (\code{1e6 * sigma^2 I_D}), so the
 \eqn{k = 1} update returns \code{U[1, ]} with covariance \code{sigma^2 I_D}
-rather than double-counting \code{U[1, ]} as both prior mean and
-measurement (which would report \code{sigma^2 / 2}).}
+rather than counting \code{U[1, ]} as both prior mean and measurement.}
 
 \item{param_cov}{Optional J x J parameter covariance \eqn{\hat{C}}.}
 
@@ -69,28 +68,16 @@ backward smoother on the parameter-conditioned dynamics.
 \details{
 The reported posterior covariance follows the law of total variance,
 \deqn{\mathrm{Cov}(u_k^\star) = \mathrm{Cov}(u_k^\star \mid \hat p)
-       + S_k \, \hat C \, S_k^T,}
-splitting trajectory uncertainty into the conditional smoother posterior
-(data noise + model/discretization error) and the contribution of parameter
-uncertainty. The conditional pass injects the RK4 \emph{discretization} error
-as predict-step process noise, estimated per step by step-doubling
-(Richardson): with \eqn{y_1} the single full RK4 step and \eqn{y_2} two half
-steps, the local truncation error of \eqn{y_1} is
-\eqn{e_k = (16/15)(y_1 - y_2)} and \eqn{Q_k = \mathrm{diag}(e_k^2)}. This is
-\eqn{\sigma}-independent (discretization error depends on \eqn{\Delta t} and
-the dynamics, not the measurement noise), vanishes as \eqn{O(T\,\Delta t^4)}
-under grid refinement, and is active only when the grid under-resolves
-\eqn{f}; it replaces the earlier ad-hoc \eqn{Q = (0.1\,\sigma)^2 I_D}.
-Parameter uncertainty is folded in separately
-and \emph{coherently} via the sensitivity
-\eqn{S_k = \partial u_k^\star / \partial \hat p}, obtained by central
-differences of the smoothed mean over re-runs at \eqn{\hat p \pm h e_j}, with
-\eqn{\hat C} the WENDy parameter covariance. This replaces the earlier
-heuristic of injecting \eqn{(\Delta t_k)^2 \nabla_p f \,\hat C\, \nabla_p f^T}
-as predict-step process noise, which mis-modelled \eqn{\delta p} as an
-independent per-step draw (a random walk) rather than a single
-fixed-but-uncertain value affecting the whole trajectory coherently. Folding
-requires \code{param_cov} and \code{J_p}; when either is absent (or
-\code{fold_param_uncertainty = FALSE}) the conditional posterior is returned
+       + S_k \, \hat C \, S_k^T.}
+The conditional pass uses the RK4 discretization error as predict-step
+process noise, estimated per step by step doubling: with \eqn{y_1} one full
+RK4 step and \eqn{y_2} two half steps, \eqn{e_k = (16/15)(y_1 - y_2)} and
+\eqn{Q_k = \mathrm{diag}(e_k^2)}. It vanishes as \eqn{O(T\,\Delta t^4)}
+under grid refinement. The parameter term uses the sensitivity
+\eqn{S_k = \partial u_k^\star / \partial \hat p}, from central differences
+of the smoothed mean over re-runs at \eqn{\hat p \pm h e_j}, with
+\eqn{\hat C} the WENDy parameter covariance. It requires \code{param_cov}
+and \code{J_p}; when either is absent, or
+\code{fold_param_uncertainty = FALSE}, the conditional posterior is returned
 alone.
 }

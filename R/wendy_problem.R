@@ -87,7 +87,7 @@ build_wendy_problem <- function(wendy_data, f_, J_u, J_up, J_p, J_pp, J_upp, J, 
   # trapezoidal BL integral carries an O(h^2) bias that grows with dt and
   # corrupts the estimate on coarse grids. The Jacobian dEM/dp is ANALYTIC: the
   # defect is linear in F^(0..3), so its p-derivative is the same combination of
-  # the symbolic p-Jacobians dF^(m)/dp (build_em_jacobian) -- no finite
+  # the symbolic p-Jacobians dF^(m)/dp (build_Jp_E_q) -- no finite
   # differences. The Hessian Hp_r is left as the VF part: the converged estimate
   # is fixed by where the (EM-correct) gradient vanishes, and the reported Fisher
   # covariance uses Jp_r, so only optimizer step quality is affected.
@@ -97,18 +97,17 @@ build_wendy_problem <- function(wendy_data, f_, J_u, J_up, J_p, J_pp, J_upp, J, 
   if (em_active) {
     K_int  <- tf$K_interior
     bl_idx <- K_int + seq_len(tf$K_bl)
-    em_fn  <- build_em_correction(tf$bl_phi_t1, tf$bl_phi_tM,
-                                  f_, dF_dt_, d2F_dt2_, d3F_dt3_, dt)
-    em_jac_fn <- build_em_jacobian(tf$bl_phi_t1, tf$bl_phi_tM,
-                                   J_p, dF_dt_p_, d2F_dt2_p_, d3F_dt3_p_, dt, D, J)
+    E_q    <- build_E_q(tf$bl_phi_t1, tf$bl_phi_tM, f_, dF_dt_, d2F_dt2_, d3F_dt3_, dt)
+    Jp_E_q <- build_Jp_E_q(tf$bl_phi_t1, tf$bl_phi_tM,
+                           J_p, dF_dt_p_, d2F_dt2_p_, d3F_dt3_p_, dt, D, J)
 
     g_base    <- g
     Jp_r_base <- Jp_r
-    g <- function(p) g_base(p) + as.vector(rbind(matrix(0, K_int, D), em_fn(U, p, tt)))
+    g <- function(p) g_base(p) - as.vector(rbind(matrix(0, K_int, D), E_q(U, p, tt)))
     Jp_r <- function(p) {
-      Jem <- array(0, c(K, D, J))
-      Jem[bl_idx, , ] <- em_jac_fn(U, p, tt)          # K_bl x D x J -> padded K x D x J
-      Jp_r_base(p) + matrix(Jem, K * D, J)            # row layout (d-1)*K + k, matches Jp_r
+      Jp_E <- array(0, c(K, D, J))
+      Jp_E[bl_idx, , ] <- Jp_E_q(U, p, tt)            # K_bl x D x J -> padded K x D x J
+      Jp_r_base(p) - matrix(Jp_E, K * D, J)           # row layout (d-1)*K + k, matches Jp_r
     }
   }
 

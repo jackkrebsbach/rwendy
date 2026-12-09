@@ -16,6 +16,7 @@ estimate_IC(
   J_uu,
   sigma,
   em_hessians,
+  em_jacobians,
   param_cov = NULL,
   n_bl = NULL,
   r_bl = NULL,
@@ -56,17 +57,21 @@ GLS path and noise-propagated covariance are unavailable.}
 first three total time derivatives, in that order, each laid out like
 \code{J_uu}. Used for the Euler-Maclaurin curvature term of the bias.}
 
+\item{em_jacobians}{List of callables for the state Jacobians of f and its
+first three total time derivatives, in that order, each laid out like
+\code{J_u}. Used for \eqn{Y = \nabla_v E_q}.}
+
 \item{param_cov}{Optional J x J covariance of \code{p}, where J is the
-number of parameters. Adds \eqn{S_p \hat C S_p^T} to \code{cov_u0} when
-the parameter sensitivity can be computed.}
+number of parameters. Adds \eqn{(\partial\hat u_0/\partial p)\,\hat C\,
+(\partial\hat u_0/\partial p)^T} to \code{cov_u0}.}
 
 \item{n_bl}{Number of BL test functions. If \code{NULL}, the GLS path
 selects the radius from \code{r_bl_grid} with \code{n_bl = r_bl}, and the
 OLS path uses \code{max(3, ceiling(r_bl / 8))}.}
 
-\item{r_bl}{BL radius in grid intervals, used when automatic selection
-does not supply a design. Defaults to \code{min(16, floor((M - 1) / 2))}.
-Supply \code{n_bl} as well to fix the design on the GLS path.}
+\item{r_bl}{BL radius in grid intervals, used when the radius is not
+selected. Defaults to \code{min(16, floor((M - 1) / 2))}. Supply
+\code{n_bl} as well to fix the design on the GLS path.}
 
 \item{max_iter, tol}{Fixed-point iteration limit and relative step
 tolerance; converged when the step is below
@@ -75,7 +80,7 @@ tolerance; converged when the step is below
 \item{em_order}{Euler-Maclaurin correction order, 2 or 4 (default).}
 
 \item{inverse}{\code{"gls"} (default) or \code{"ols"} combination of the BL
-equations. GLS falls back to OLS when its weights cannot be built.}
+equations. GLS needs a valid \code{sigma}; without one OLS is used.}
 
 \item{include_interior}{Add interior weak equations to the GLS system.
 Their endpoint values are zero, but their noise correlations with the
@@ -84,23 +89,24 @@ boundary equations can affect the estimate. Ignored for OLS.}
 \item{interior_stride}{Keep every s-th automatically generated interior
 test function.}
 
-\item{quad_cov}{Include the quadratic-noise term \eqn{\Omega_2} in the
+\item{quad_cov}{Include the quadratic-noise term \eqn{S_2} in the
 weights and \code{cov_u0}. This is measurement-noise variance, not
 numerical-quadrature error. GLS only.}
 
 \item{ridge}{Relative diagonal regularization for the GLS weights. Adds
-\code{ridge * mean(diag(Omega))} to each diagonal entry before
+\code{ridge * mean(diag(S))} to each diagonal entry before
 factorization. GLS only.}
 
 \item{r_bl_grid}{Candidate radii for the selection. Defaults to
 \code{c(4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 50, 80, 100)}, capped at
 \code{floor((M - 1) / 2)}.}
 
-\item{debias}{Apply the estimated \eqn{O(\sigma^2)} statistical bias
-correction when its safeguard passes (see Details). GLS only.}
+\item{debias}{Apply the estimated \eqn{O(\sigma^2)} bias correction when
+its safeguard passes (see Details). GLS only.}
 
-\item{hess_cache}{Optional state-Hessian cache from
-\code{build_ic_hessian_cache}; built internally if \code{NULL}.}
+\item{hess_cache}{Optional function of the sample index returning
+\eqn{\nabla^2_u f}, from \code{build_f_hessians}; built internally if
+\code{NULL}.}
 
 \item{interior_rows}{Optional \code{list(V, Vp)} of interior test functions
 (K x M) and their derivatives, replacing the automatically generated
@@ -115,8 +121,8 @@ The result of \code{estimate_endpoint}, with \code{u_hat},
   \code{cov_u0_resid}, \code{cov_u0_param}, and \code{u0_history},
   respectively. The endpoint metadata is omitted. \code{U_hat} replaces
   only the first row of \code{U}. The covariance describes the estimate
-  before the statistical bias correction and does not include uncertainty
-  in that correction.
+  before the bias correction and does not include uncertainty in that
+  correction.
 }
 \description{
 Calls \code{\link{estimate_endpoint}} with \code{endpoint = "initial"},
